@@ -24,6 +24,37 @@
       </div>
     </header>
 
+    <details v-if="meta.key === 'split'" class="cross-module-panel" open data-testid="withdrawal-verification-panel">
+      <summary>撤回核验（已确认策略撤回后，现场在途访问如何结束）</summary>
+      <div class="table-scroll" style="margin-top: 10px">
+        <table class="data-table" data-testid="withdrawal-verification-table">
+          <thead>
+            <tr><th>撤回单</th><th>拆分策略</th><th>核验状态</th><th>在途访问结局</th><th>接续释放单</th><th>续发版本</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="verification in withdrawalVerifications" :key="verification.id" :data-testid="`verification-row-${verification.id}`">
+              <td>{{ verification.withdrawalNo }}</td>
+              <td>{{ verification.strategyName }}</td>
+              <td :class="verification.status === '核验通过' ? 'health-good' : verification.status === '兜底放行' ? 'health-warn' : 'tag-muted'">
+                {{ verification.status }}
+              </td>
+              <td class="conclusion-cell">{{ verification.inFlightConclusion }}</td>
+              <td>{{ verification.releaseOrderNo ?? '—' }}</td>
+              <td>{{ verification.resumeVersion ?? '—' }}</td>
+            </tr>
+            <tr v-if="!withdrawalVerifications.length">
+              <td colspan="6" class="empty-state">
+                暂无核验记录：对「已确认」的拆分策略执行撤回记录后，到「撤回核验演练」页登记核验
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <RouterLink class="btn ghost" to="/withdrawal-drill" style="display:inline-block;margin-top:10px">
+        前往撤回核验演练台 →
+      </RouterLink>
+    </details>
+
     <details class="cross-module-panel" v-if="crossModuleData.length">
       <summary>跨模块关联数据</summary>
       <ul class="cross-list">
@@ -127,6 +158,8 @@ import {
 } from '@/api/local-service'
 import { domainFor } from '@/domain'
 import { listRows } from '@/data/local-store'
+import { listVerifications, syncStrategyWithdrawal } from '@/drill/service'
+import type { WithdrawalVerification } from '@/drill/types'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -139,6 +172,7 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const withdrawalVerifications = ref<WithdrawalVerification[]>([])
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -277,6 +311,13 @@ async function runAction(action: string, row: EntryRow) {
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
+    // 拆分策略撤回：同步关闭演练撤回单的领取入口，并提示核验入口。
+    if (meta.key === 'split' && action === '撤回记录') {
+      const synced = syncStrategyWithdrawal(String(row['策略名称'] ?? ''))
+      errorMessage.value = synced.ok
+        ? `${result.message}；${synced.message}。请前往「撤回核验演练」登记在途访问结局`
+        : result.message
+    }
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
@@ -292,6 +333,9 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    if (meta.key === 'split') {
+      withdrawalVerifications.value = listVerifications()
+    }
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
